@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — unreleased
 
 The gateway retired 32 routes on 2026-11-10; every call to them answers 404.
 This release removes the SDK surface that called them, and the two older
@@ -64,6 +64,28 @@ the gateway serves.
   with `scrape`, `screenshot` and the types `ScrapeRequest`, `ScrapeResponse`,
   `ScrapeTarget`, `ScreenshotRequest`, `ScreenshotResponse`,
   `ScreenshotResult`, `ScreenshotURL`, `ScreenshotJobResponse`.
+
+### Added
+- **Model deprecation** (gateway 2026-11-19): `ModelInfo` gains `deprecated`
+  and `replacement`, read from `/qai/v1/models`. A deprecated model is still
+  listed and priced, but the gateway refuses any request naming it with 400
+  `MODEL_DEPRECATED`; `ErrorCode::ModelDeprecated` types that refusal, on
+  `chat`, `chat_stream` and every other route the gateway gates (agent,
+  vision, missions, workflows, cloudrun, media sessions, caches, jobs). The
+  replacement is in the message and in `ModelInfo::replacement`. The
+  gateway also sends it in a `Qai-Model-Replacement` header, which
+  `ApiError` does not expose yet.
+
+### Dependencies
+- `tokio-tungstenite` 0.24 → 0.30 (and `tungstenite` with it).
+  `Error::WebSocket` wraps `tokio_tungstenite::tungstenite::Error`, so code
+  that inspects that inner error must use tungstenite 0.30. A loopback test
+  (`tests/realtime_loopback.rs`) runs a realtime session over a real
+  WebSocket.
+- `cargo update` for the semver-compatible rest.
+- `reqwest` stays on 0.12. In 0.13 the `rustls` feature verifies certificates
+  through `rustls-platform-verifier`, which needs JNI initialisation on
+  Android, and `rustls-tls-webpki-roots` is gone.
 
 ### Unchanged
 - `video_photo_avatar` / `PhotoAvatarRequest`: the route now accepts only the

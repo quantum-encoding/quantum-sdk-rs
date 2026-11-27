@@ -238,6 +238,12 @@ pub enum ErrorCode {
     /// the user can retry with different content.
     ContentRejected,
     ModelNotAvailable,
+    /// `MODEL_DEPRECATED`: the request named a model the gateway still lists
+    /// but no longer serves. The message names the replacement, as does
+    /// [`ModelInfo::replacement`](crate::ModelInfo::replacement) in
+    /// [`Client::list_models`](crate::Client::list_models). Retrying with the
+    /// same model will not help.
+    ModelDeprecated,
     /// The legacy `provider_error` / `upstream_error` types: the upstream
     /// provider failed and the gateway attached no finer code.
     ProviderError,
@@ -326,6 +332,7 @@ impl ErrorCode {
             "PROVIDER_FEATURE_DISALLOWED" => Self::ProviderFeatureDisallowed,
             "CONTENT_REJECTED" => Self::ContentRejected,
             "MODEL_NOT_AVAILABLE" => Self::ModelNotAvailable,
+            "MODEL_DEPRECATED" => Self::ModelDeprecated,
             "provider_error" | "upstream_error" => Self::ProviderError,
             "INVALID_REQUEST"
             | "invalid_request"
@@ -392,6 +399,10 @@ mod tests {
         assert_eq!(
             ErrorCode::from_wire("PROVIDER_FEATURE_DISALLOWED"),
             ErrorCode::ProviderFeatureDisallowed
+        );
+        assert_eq!(
+            ErrorCode::from_wire("MODEL_DEPRECATED"),
+            ErrorCode::ModelDeprecated
         );
     }
 

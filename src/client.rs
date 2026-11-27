@@ -962,6 +962,71 @@ mod tests {
         assert_eq!(seen[0].path, "/qai/v1/chat");
     }
 
+    /// The body and header deprecated_models.go writes for a request naming a
+    /// deprecated model.
+    fn model_deprecated_reply() -> Canned {
+        let mut reply = canned(
+            400,
+            "Bad Request",
+            r#"{"error":{"message":"model \"claude-sonnet-4-6\" is deprecated — use \"claude-sonnet-5-5\" (see /qai/v1/models)","type":"invalid_request","code":"MODEL_DEPRECATED"}}"#,
+        );
+        reply
+            .headers
+            .push(("Qai-Model-Replacement", "claude-sonnet-5-5".to_string()));
+        reply
+    }
+
+    fn deprecated_chat_request() -> crate::ChatRequest {
+        crate::ChatRequest {
+            model: "claude-sonnet-4-6".into(),
+            messages: vec![crate::ChatMessage {
+                role: "user".into(),
+                content: Some("hi".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_naming_a_deprecated_model_is_typed_and_not_replayed() {
+        let server = MockServer::start(vec![model_deprecated_reply()]);
+        let err = server
+            .client()
+            .chat(&deprecated_chat_request())
+            .await
+            .unwrap_err();
+        match &err {
+            Error::Api(e) => {
+                assert_eq!(e.status_code, 400);
+                assert_eq!(e.typed_code(), crate::ErrorCode::ModelDeprecated);
+                assert!(e.message.contains("claude-sonnet-5-5"));
+            }
+            other => panic!("expected Error::Api, got {other:?}"),
+        }
+        assert_eq!(server.requests().len(), 1, "a 400 is final");
+    }
+
+    #[tokio::test]
+    async fn chat_stream_naming_a_deprecated_model_is_typed() {
+        let server = MockServer::start(vec![model_deprecated_reply()]);
+        let err = match server
+            .client()
+            .chat_stream(&deprecated_chat_request())
+            .await
+        {
+            Ok(_) => panic!("a 400 must not open a stream"),
+            Err(e) => e,
+        };
+        match &err {
+            Error::Api(e) => {
+                assert_eq!(e.status_code, 400);
+                assert_eq!(e.typed_code(), crate::ErrorCode::ModelDeprecated);
+            }
+            other => panic!("expected Error::Api, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn a_post_answered_429_waits_for_retry_after_then_replays() {
         let mut limited = canned(

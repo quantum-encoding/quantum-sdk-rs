@@ -65,6 +65,17 @@ pub struct ModelInfo {
     /// JSON so clients can render controls without the SDK modelling every kind.
     #[serde(default)]
     pub parameters: Option<serde_json::Value>,
+
+    /// True when the gateway still lists and prices this model but refuses a
+    /// request naming it with 400 `MODEL_DEPRECATED`
+    /// ([`ErrorCode::ModelDeprecated`](crate::ErrorCode::ModelDeprecated)).
+    /// False for served models and on gateways that predate deprecation.
+    #[serde(default)]
+    pub deprecated: bool,
+
+    /// The model to use instead of a deprecated one. `None` for served models.
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 
 /// One model's pricing, as `/qai/v1/pricing` sends it. The model id is
@@ -96,6 +107,24 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_list_reads_deprecation_and_replacement() {
+        // routes_meta.go's modelEntry: deprecated/replacement are omitempty,
+        // so a served model carries neither.
+        let body = r#"{"models":[
+            {"id":"claude-sonnet-4-6","provider":"anthropic","display_name":"Claude Sonnet 4.6",
+             "category":"Text","deprecated":true,"replacement":"claude-sonnet-5-5"},
+            {"id":"claude-sonnet-5-5","provider":"anthropic","display_name":"Claude Sonnet 5.5",
+             "category":"Text","aliases":["claude-sonnet-latest"],"is_default":true}]}"#;
+        let resp: ModelsResponse = serde_json::from_str(body).unwrap();
+        let old = &resp.models[0];
+        assert!(old.deprecated);
+        assert_eq!(old.replacement.as_deref(), Some("claude-sonnet-5-5"));
+        let current = &resp.models[1];
+        assert!(!current.deprecated);
+        assert_eq!(current.replacement, None);
+    }
 
     #[test]
     fn pricing_is_a_map_keyed_by_model_id() {
