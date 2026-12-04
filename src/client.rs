@@ -281,6 +281,7 @@ impl ClientBuilder {
                 auth_header,
                 region: self.region,
             }),
+            watcher: None,
         })
     }
 }
@@ -314,7 +315,14 @@ struct ClientInner {
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
+    watcher: Option<BodyWatcher>,
 }
+
+/// Sees a successful JSON response's body as it arrives: the bytes read so
+/// far, and the length the response declared, if it declared one. Called
+/// first with 0 bytes when the response's headers arrive, then after each
+/// chunk read. See [`Client::watching`].
+pub type BodyWatcher = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
 impl Client {
     /// Creates a new client with the given API key and default settings.
@@ -329,6 +337,37 @@ impl Client {
     /// Returns a [`ClientBuilder`] for custom configuration.
     pub fn builder(api_key: impl Into<String>) -> ClientBuilder {
         ClientBuilder::new(api_key)
+    }
+
+    /// This client, with its settings and connection pool, reporting the
+    /// body of each successful JSON response to `watch` as it is read (see
+    /// [`BodyWatcher`]). A long media call answers only once its work is
+    /// done, so the first report marks the work finished and the rest are
+    /// the download. Streamed (SSE) responses are not reported.
+    pub fn watching(&self, watch: impl Fn(u64, Option<u64>) + Send + Sync + 'static) -> Client {
+        Client {
+            inner: self.inner.clone(),
+            watcher: Some(Arc::new(watch)),
+        }
+    }
+
+    /// Reads a successful response's body and deserializes it, reporting
+    /// its progress to the watcher, if there is one.
+    async fn decode_json<Resp: DeserializeOwned>(&self, mut resp: reqwest::Response) -> Result<Resp> {
+        let Some(watch) = &self.watcher else {
+            let bytes = resp.bytes().await?;
+            return Ok(serde_json::from_slice(&bytes)?);
+        };
+        let total = resp.content_length();
+        watch(0, total);
+        // The declared length sizes the buffer only up to a bound, so a
+        // lying header cannot reserve memory the body never fills.
+        let mut buf = Vec::with_capacity(total.unwrap_or(0).min(64 << 20) as usize);
+        while let Some(chunk) = resp.chunk().await? {
+            buf.extend_from_slice(&chunk);
+            watch(buf.len() as u64, total);
+        }
+        Ok(serde_json::from_slice(&buf)?)
     }
 
     /// Returns the base URL for this client.
@@ -470,7 +509,7 @@ impl Client {
                 replay,
             )
             .await?;
-        Ok((decode_json(resp).await?, meta))
+        Ok((self.decode_json(resp).await?, meta))
     }
 
     /// Sends a POST request and returns the raw JSON response.
@@ -498,7 +537,7 @@ impl Client {
         let (resp, meta) = self
             .send_retrying(|| self.inner.http.get(&url), Replay::Transient)
             .await?;
-        Ok((decode_json(resp).await?, meta))
+        Ok((self.decode_json(resp).await?, meta))
     }
 
     /// Sends a DELETE request and deserializes the response. Single
@@ -516,7 +555,7 @@ impl Client {
             return Err(parse_api_error(resp, &meta.request_id).await);
         }
 
-        Ok((decode_json(resp).await?, meta))
+        Ok((self.decode_json(resp).await?, meta))
     }
 
     /// Sends a POST request with an empty body and deserializes the
@@ -557,7 +596,7 @@ impl Client {
             return Err(parse_api_error(resp, &meta.request_id).await);
         }
 
-        Ok((decode_json(resp).await?, meta))
+        Ok((self.decode_json(resp).await?, meta))
     }
 
     /// Sends a multipart POST request and deserializes the response.
@@ -598,7 +637,7 @@ impl Client {
             return Err(parse_api_error(resp, &meta.request_id).await);
         }
 
-        Ok((decode_json(resp).await?, meta))
+        Ok((self.decode_json(resp).await?, meta))
     }
 
     /// Sends a GET request expecting an SSE stream response.
@@ -677,11 +716,6 @@ impl Client {
 /// carries only serde's position, never the body: sign-in and key-minting
 /// responses open with live credentials, and library code must not copy
 /// those into an error message or a log.
-async fn decode_json<Resp: DeserializeOwned>(resp: reqwest::Response) -> Result<Resp> {
-    let bytes = resp.bytes().await?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
 /// Extracts response metadata from HTTP headers.
 fn parse_response_meta(resp: &reqwest::Response) -> ResponseMeta {
     let headers = resp.headers();
@@ -960,6 +994,33 @@ mod tests {
         );
         assert_eq!(seen[0].method, "POST");
         assert_eq!(seen[0].path, "/qai/v1/chat");
+    }
+
+    #[tokio::test]
+    async fn a_watching_client_reports_the_body_as_it_arrives() {
+        let body = format!(r#"{{"ok":true,"pad":"{}"}}"#, "x".repeat(200_000));
+        let len = body.len() as u64;
+        let server = MockServer::start(vec![canned(200, "OK", &body), canned(200, "OK", r#"{"ok":true}"#)]);
+        let seen = Arc::new(Mutex::new(Vec::<(u64, Option<u64>)>::new()));
+        let log = Arc::clone(&seen);
+        let watched = server.client().watching(move |n, total| log.lock().unwrap().push((n, total)));
+        let (got, _) = watched
+            .post_json::<_, OkBody>("/qai/v1/video/generate", &serde_json::json!({"model": "m"}))
+            .await
+            .unwrap();
+        assert!(got.ok);
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.first(), Some(&(0, Some(len))), "the first report is the response starting");
+        assert_eq!(seen.last(), Some(&(len, Some(len))), "the last report is the whole body");
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "the count only grows");
+
+        // The client it was made from reports nothing.
+        let (got, _) = server
+            .client()
+            .post_json::<_, OkBody>("/qai/v1/chat", &serde_json::json!({"model": "m"}))
+            .await
+            .unwrap();
+        assert!(got.ok);
     }
 
     /// The body and header deprecated_models.go writes for a request naming a

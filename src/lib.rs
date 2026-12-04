@@ -65,7 +65,7 @@ pub mod vision;
 pub mod voices;
 
 // Re-export primary types at crate root for convenience.
-pub use client::{Client, ClientBuilder, DEFAULT_BASE_URL, ResponseMeta, TICKS_PER_USD};
+pub use client::{BodyWatcher, Client, ClientBuilder, DEFAULT_BASE_URL, ResponseMeta, TICKS_PER_USD};
 pub use error::{ApiError, Error, ErrorCode, Result};
 
 // Chat types
